@@ -260,13 +260,6 @@ MCP servers         GitHub, Slack and so on. Run their own tools only.</code></p
 </ul>
 <h3>The extra hop</h3>
 <p>The script&#39;s calls go sandbox, then harness, then MCP server. That looks like an extra step compared to the harness calling the server directly. But in the old setup the harness was already in the middle. What code mode removes is not network hops. It removes trips to the model, which take seconds and cost tokens. A local call from the sandbox to the harness takes a tiny fraction of that.</p>
-<h3>Caveats</h3>
-<ul>
-<li><strong>No numbers.</strong> Cloudflare&#39;s post gives no benchmarks. Its claims about better results come from reasoning and the authors&#39; experience, not measurements.</li>
-<li><strong>The whole API sits in context.</strong> For now, every generated TypeScript definition is loaded up front. Letting the model browse the API on demand is described as future work.</li>
-<li><strong>One call gains nothing.</strong> If a task is a single tool call, code mode only adds a sandbox.</li>
-<li><strong>The sandbox is the risky part.</strong> You are running code that a model wrote. Everything else in this design is plumbing, but this is the piece you cannot cut corners on.</li>
-</ul>
 <h2>4. Build your own code mode</h2>
 <p>You do not need Cloudflare&#39;s platform to do this. A code mode setup has four pieces.</p>
 <ol>
