@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Code Mode (draft) · Majid Alikhani</title>
+<meta name="description" content="A draft explaining tool calls, MCP, and code mode, and how to build your own.">
+<meta name="theme-color" content="#0a0d12">
+<link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+
+<nav class="navbar is-scrolled post-nav">
+  <div class="container">
+    <a class="brand" href="../index.html">
+      <span class="brand-mark">MA</span>
+      Majid Alikhani
+    </a>
+    <a class="post-back" href="../index.html#blogs">&larr; Writing</a>
+  </div>
+</nav>
+
+<main>
+  <section class="post">
+    <div class="container">
+      <span class="post-draft">Draft</span>
+      <article class="post-body">
+<h1>Code Mode (working title)</h1>
+<h2>1. What is a tool call?</h2>
+<p>A language model can only produce text. It can&#39;t check the weather, read your calendar or query a database. It only knows what was in its training data and what you put in the prompt.</p>
+<p>Tool calling fixes this. You give the model a list of tools it can use, and the model can ask to use one.</p>
+<p>This does not come for free. Models are specifically trained for it. During training, they see many examples of choosing a tool and writing a correctly formatted request for it. A model that never saw this training would just write text about the weather, not a request your program can act on.</p>
+<p>Here is how it works:</p>
+<ol>
+<li>You put a list of available tools in the model&#39;s context window. Each one has a name, a short description and the inputs it takes.</li>
+<li>The user asks something, like &quot;What&#39;s the weather in Paris?&quot;</li>
+<li>The model reads the user&#39;s question and looks through its list of tools. It reasons about which one fits and what arguments to use.</li>
+<li>The model does not answer the question. It outputs a tool call instead. This output is wrapped in special tokens. The program running the model (the harness) watches for these tokens. They tell the harness &quot;this is a tool call, not text for the user.&quot;</li>
+<li>The harness runs the real function and gets the result.</li>
+<li>The harness sends the result back to the model.</li>
+<li>The model reads it and writes the final answer.</li>
+</ol>
+<pre><code class="hljs language-json"><span class="hljs-comment">// 1. Tools available in the context window</span>
+<span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;get_weather&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;description&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;Get the current weather for a city&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;parameters&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;city&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;string&quot;</span> <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+
+<span class="hljs-comment">// 4. What the model outputs (wrapped in special tokens)</span>
+<span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;tool&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;get_weather&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;arguments&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;city&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;Paris&quot;</span> <span class="hljs-punctuation">}</span> <span class="hljs-punctuation">}</span>
+
+<span class="hljs-comment">// 6. What the harness sends back</span>
+<span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;temperature&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-number">14</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;condition&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;cloudy&quot;</span> <span class="hljs-punctuation">}</span>
+
+<span class="hljs-comment">// 7. What the model finally says</span>
+<span class="hljs-string">&quot;It&#x27;s 14 degrees and cloudy in Paris.&quot;</span></code></pre>
+<p>The model never runs anything. It only asks. The harness does the work. Providers started shipping this in 2023, and it is how most AI agents work today.</p>
+<h3>Where it hurts</h3>
+<p>The tool call idea works, but the wiring around it was painful. Say you are building an assistant that can read GitHub issues.</p>
+<p><strong>You write everything yourself.</strong> You write the <code>list_issues</code> tool definition, the code that calls the GitHub API, and the login code to get a token. Then you want Slack too, so you do it all again for Slack.</p>
+<p><strong>Moving providers means rewriting the wrapper.</strong> The same tool looks different depending on the provider. Here is a rough sketch of the same tool for two of them.</p>
+<pre><code class="hljs language-json"><span class="hljs-comment">// OpenAI style</span>
+<span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;function&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;function&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;list_issues&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;parameters&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> ... <span class="hljs-punctuation">}</span> <span class="hljs-punctuation">}</span> <span class="hljs-punctuation">}</span>
+
+<span class="hljs-comment">// Anthropic style</span>
+<span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;list_issues&quot;</span><span class="hljs-punctuation">,</span> <span class="hljs-attr">&quot;input_schema&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> ... <span class="hljs-punctuation">}</span> <span class="hljs-punctuation">}</span></code></pre>
+<p>The inputs inside are both JSON Schema, but the outer shape and the way results come back differ. Switching providers means writing an adapter.</p>
+<p><strong>Nobody shares the work.</strong> Every team that wanted GitHub in their assistant built the same integration. Ten apps and ten services could mean 100 hand-built connections.</p>
+<p>The tool call idea was good. The lack of a common standard around it was the pain. That is what MCP was built to fix.</p>
+<h2>2. What is MCP?</h2>
+<p>MCP stands for Model Context Protocol. Anthropic released it in November 2024 as an open standard. It is a common way for AI apps to connect to tools and data.</p>
+<p>Here is a concrete case. Say three AI apps all want to read GitHub issues. Before MCP, the team behind each app wrote its own GitHub integration, with its own tool definitions, its own login code and its own bug fixes. That is three integrations for one service. Add Slack and Jira and you are at nine.</p>
+<p>With MCP, one GitHub MCP server gets built once. All three apps connect to it. Adding Slack means one Slack server, not three more integrations. In general, M apps and N services go from M x N custom connections to M + N.</p>
+<h3>The parts</h3>
+<ul>
+<li><strong>Server.</strong> A program that exposes the tools of one service. For example, a GitHub MCP server.</li>
+<li><strong>Client.</strong> A piece of code that holds the connection to one server.</li>
+<li><strong>Host.</strong> The AI app that uses the clients. This is the harness from the last section.</li>
+</ul>
+<p>They talk using JSON-RPC messages. Local servers use standard input and output. Remote servers use HTTP.</p>
+<h3>How it works</h3>
+<ol>
+<li>The client connects and asks the server &quot;what tools do you have?&quot;</li>
+<li>The server replies with each tool&#39;s name, description and input schema.</li>
+<li>The host puts those tools in the model&#39;s context window. This is step 1 from the last section.</li>
+<li>The model outputs a tool call, exactly like before.</li>
+<li>The host sends the call to the server. The server runs it and returns the result.</li>
+<li>The host gives the result to the model.</li>
+</ol>
+<pre><code class="hljs language-json"><span class="hljs-comment">// Server&#x27;s reply to &quot;what tools do you have?&quot;</span>
+<span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;name&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;get_issue&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;description&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;Get one issue by ID&quot;</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;inputSchema&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;object&quot;</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;properties&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;id&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span> <span class="hljs-attr">&quot;type&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-string">&quot;number&quot;</span> <span class="hljs-punctuation">}</span> <span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;required&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">&quot;id&quot;</span><span class="hljs-punctuation">]</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span></code></pre>
+<p>Notice that for the model, nothing changed. It still sees a list of tools and still outputs tool calls. MCP only standardizes the plumbing behind that.</p>
+<p>MCP also defines other things, like resources and prompts. This post only cares about tools.</p>
+<h3>What it fixed</h3>
+<p>Take a simple request, &quot;show me my open issues&quot;. In an MCP app it goes like this:</p>
+<ol>
+<li>You add the GitHub MCP server&#39;s address to your app&#39;s config. For a remote server, login uses a standard flow the app already knows.</li>
+<li>On startup, the app asks the server for its tools. It gets back <code>list_issues</code>, <code>get_issue</code>, <code>create_issue</code> and so on, each with a description and input schema.</li>
+<li>You ask &quot;show me my open issues&quot; and the model calls <code>list_issues</code>.</li>
+</ol>
+<p>You wrote no tool definitions and no GitHub-specific code. If GitHub adds a new tool next month, the app finds it the next time it connects. If you switch to a different MCP app, the same server works there too.</p>
+<h3>Where it hurts</h3>
+<p>MCP made connecting easy, so people connect many servers. Here is what that looks like.</p>
+<p><strong>Tool definitions cost tokens.</strong> Say you connect GitHub, Slack, Jira, Google Drive and a database server. If each offers about 30 tools, that is 150 tool descriptions in the context window on every request, before the user types anything. (These numbers are made up to show the idea. Real servers vary.)</p>
+<p><strong>Every result goes through the model, one step at a time.</strong> Take the task &quot;Find my 3 most recent open issues and post a summary in Slack.&quot;</p>
+<pre><code class="hljs">call list_issues(...)   -&gt; returns 200 issues, all pushed into context
+call get_issue(1041)    -&gt; full issue
+call get_issue(1038)    -&gt; full issue
+call get_issue(1035)    -&gt; full issue
+call slack_post(...)    -&gt; ok</code></pre>
+<p>That is 5 trips to the model. The model reads 200 issues to use 3, and copies each ID by hand into the next call.</p>
+<p><strong>Mistakes are easy.</strong> With 150 tools, <code>get_issue</code> (GitHub), <code>get_ticket</code> (Jira) and <code>get_document</code> (Drive) look alike. The model can pick the wrong one or pass the wrong ID.</p>
+<p><strong>Servers get dumbed down.</strong> A real issue API may filter by assignee, state, label and date in one request. A server designer worried about confusing the model might ship a plain <code>list_issues</code> with no filters, so the model has to filter the results itself.</p>
+<p>MCP itself is not the problem. The problem is how the model uses it, which is one tool call at a time. That is where code mode comes in.</p>
+<h2>3. What is code mode?</h2>
+<p>Code mode as an idea was introduced by Cloudflare in 2025. The idea is short. Keep MCP, but stop showing the model a list of tools to call. Show it a code API instead, and let it write a script.</p>
+<p>Cloudflare gives two reasons this should work better.</p>
+<ul>
+<li>Models have seen a huge amount of real code in training, but far fewer tool call examples. They are better at writing code than at emitting tool calls.</li>
+<li>With a script, the data flows between calls inside the code. It does not pass through the model each time.</li>
+</ul>
+<h3>Same task, new approach</h3>
+<p>Task: &quot;Find my 3 most recent open issues and post a summary in Slack.&quot;</p>
+<p><strong>Step 1. The tools become a typed API.</strong> When the agent connects to an MCP server, it still asks &quot;what tools do you have?&quot; The reply is the same JSON Schema as before. The difference is what happens next. The SDK converts each schema into a TypeScript definition.</p>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">declare</span> <span class="hljs-keyword">const</span> <span class="hljs-attr">codemode</span>: {
+  <span class="hljs-comment">/** List issues for a user */</span>
+  <span class="hljs-title function_">list_issues</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">assignee</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">state</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-title class_">Issue</span>[]&gt;;
+  <span class="hljs-comment">/** Get one issue by ID */</span>
+  <span class="hljs-title function_">get_issue</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">id</span>: <span class="hljs-built_in">number</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-title class_">IssueDetail</span>&gt;;
+  <span class="hljs-comment">/** Post a message to a channel */</span>
+  <span class="hljs-title function_">slack_post</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">channel</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">void</span>&gt;;
+};</code></pre>
+<p>The tool names become method names. The input schema becomes the input type. The description becomes a comment. Nobody has to change their MCP server for this. It is built from what the server already publishes.</p>
+<p><strong>Step 2. The model gets one tool, <code>run_code</code>.</strong> The tool list in its context window is now a single entry, plus the TypeScript API above. The model writes a script.</p>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">const</span> issues = <span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">list_issues</span>({ <span class="hljs-attr">assignee</span>: <span class="hljs-string">&quot;me&quot;</span>, <span class="hljs-attr">state</span>: <span class="hljs-string">&quot;open&quot;</span> });
+
+<span class="hljs-keyword">const</span> recent = issues
+  .<span class="hljs-title function_">sort</span>(<span class="hljs-function">(<span class="hljs-params">a, b</span>) =&gt;</span> b.<span class="hljs-property">createdAt</span> - a.<span class="hljs-property">createdAt</span>)
+  .<span class="hljs-title function_">slice</span>(<span class="hljs-number">0</span>, <span class="hljs-number">3</span>);
+
+<span class="hljs-keyword">const</span> details = <span class="hljs-keyword">await</span> <span class="hljs-title class_">Promise</span>.<span class="hljs-title function_">all</span>(
+  recent.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">i</span> =&gt;</span> codemode.<span class="hljs-title function_">get_issue</span>({ <span class="hljs-attr">id</span>: i.<span class="hljs-property">id</span> }))
+);
+
+<span class="hljs-keyword">const</span> text = details.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">d</span> =&gt;</span> <span class="hljs-string">`#<span class="hljs-subst">${d.id}</span>: <span class="hljs-subst">${d.title}</span>`</span>).<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
+<span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">slack_post</span>({ <span class="hljs-attr">channel</span>: <span class="hljs-string">&quot;#dev&quot;</span>, text });
+
+<span class="hljs-variable language_">console</span>.<span class="hljs-title function_">log</span>(<span class="hljs-string">&quot;Posted summary of&quot;</span>, details.<span class="hljs-property">length</span>, <span class="hljs-string">&quot;issues&quot;</span>);</code></pre>
+<p><strong>Step 3. The harness runs the script in a sandbox.</strong> Each time the script calls <code>codemode.get_issue(...)</code>, the call goes out of the sandbox to the harness. The harness sends a normal MCP request to the real server and passes the answer back into the script.</p>
+<p><strong>Step 4. Only the final output returns to the model.</strong> The model gets back one line.</p>
+<pre><code class="hljs">Posted summary of 3 issues</code></pre>
+<h3>Before and after</h3>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Direct tool calls</th>
+<th>Code mode</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Trips to the model</td>
+<td>5</td>
+<td>1 to write, 1 to read the result</td>
+</tr>
+<tr>
+<td>The 200 issues</td>
+<td>All enter the context</td>
+<td>Stay inside the script</td>
+</tr>
+<tr>
+<td>Sorting and picking 3</td>
+<td>Done by the model</td>
+<td>Done by real code</td>
+</tr>
+<tr>
+<td>Copying IDs between calls</td>
+<td>By hand, by the model</td>
+<td>Variables in the script</td>
+</tr>
+<tr>
+<td>MCP requests to real servers</td>
+<td>5</td>
+<td>5 (the same)</td>
+</tr>
+</tbody></table>
+<h3>Where does the code actually run?</h3>
+<p>There are three places involved, and the script runs in the middle one.</p>
+<pre><code class="hljs">LLM provider        Generates text, including the script. Runs nothing.
+      |
+Your agent machine  The harness and the sandbox. The script runs here.
+      |
+MCP servers         GitHub, Slack and so on. Run their own tools only.</code></pre>
+<ul>
+<li><strong>Not on the MCP server.</strong> GitHub&#39;s server never sees your script. It only receives normal MCP requests, one per tool call. It cannot tell code mode is being used.</li>
+<li><strong>Not at the LLM provider.</strong> The model only writes the script as text.</li>
+<li><strong>On the agent side.</strong> The sandbox lives next to the harness, and you choose the engine. Cloudflare runs the agent on its own Workers platform, and the sandbox is a V8 isolate that the agent starts for each script. On your own machine or server you could use a different sandbox. The next section shows how.</li>
+</ul>
+<p>Being on the same machine does not mean being trusted. The sandbox is isolated from the harness.</p>
+<ul>
+<li>It has no internet access. Global <code>fetch()</code> and <code>connect()</code> throw errors.</li>
+<li>It holds no API keys. The harness keeps the tokens and adds them when it forwards a call to the MCP server.</li>
+<li>Its only way out is the <code>codemode</code> API, which is wired to the harness. The script can call GitHub&#39;s tools and nothing else.</li>
+</ul>
+<h3>The extra hop</h3>
+<p>The script&#39;s calls go sandbox, then harness, then MCP server. That looks like an extra step compared to the harness calling the server directly. But in the old setup the harness was already in the middle. What code mode removes is not network hops. It removes trips to the model, which take seconds and cost tokens. A local call from the sandbox to the harness takes a tiny fraction of that.</p>
+<h3>Caveats</h3>
+<ul>
+<li><strong>No numbers.</strong> Cloudflare&#39;s post gives no benchmarks. Its claims about better results come from reasoning and the authors&#39; experience, not measurements.</li>
+<li><strong>The whole API sits in context.</strong> For now, every generated TypeScript definition is loaded up front. Letting the model browse the API on demand is described as future work.</li>
+<li><strong>One call gains nothing.</strong> If a task is a single tool call, code mode only adds a sandbox.</li>
+<li><strong>The sandbox is the risky part.</strong> You are running code that a model wrote. Everything else in this design is plumbing, but this is the piece you cannot cut corners on.</li>
+</ul>
+<h2>4. Build your own code mode</h2>
+<p>You do not need Cloudflare&#39;s platform to do this. A code mode setup has four pieces.</p>
+<ol>
+<li>Connect to your MCP servers and list their tools.</li>
+<li>Turn the tool schemas into a TypeScript API the model can read.</li>
+<li>Give the model one tool, <code>run_code</code>.</li>
+<li>Run the code in a sandbox, and route each tool call back to the real MCP server.</li>
+</ol>
+<p>The examples below use Node, TypeScript and the official MCP TypeScript SDK. They are small on purpose, to show the shape of the thing.</p>
+<h3>Step 1. Connect and list the tools</h3>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">import</span> { <span class="hljs-title class_">Client</span> } <span class="hljs-keyword">from</span> <span class="hljs-string">&quot;@modelcontextprotocol/sdk/client/index.js&quot;</span>;
+<span class="hljs-keyword">import</span> { <span class="hljs-title class_">StdioClientTransport</span> } <span class="hljs-keyword">from</span> <span class="hljs-string">&quot;@modelcontextprotocol/sdk/client/stdio.js&quot;</span>;
+
+<span class="hljs-keyword">const</span> client = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Client</span>({ <span class="hljs-attr">name</span>: <span class="hljs-string">&quot;my-codemode&quot;</span>, <span class="hljs-attr">version</span>: <span class="hljs-string">&quot;1.0.0&quot;</span> });
+<span class="hljs-keyword">await</span> client.<span class="hljs-title function_">connect</span>(
+  <span class="hljs-keyword">new</span> <span class="hljs-title class_">StdioClientTransport</span>({ <span class="hljs-attr">command</span>: <span class="hljs-string">&quot;node&quot;</span>, <span class="hljs-attr">args</span>: [<span class="hljs-string">&quot;./servers/github.js&quot;</span>] })
+);
+
+<span class="hljs-keyword">const</span> { tools } = <span class="hljs-keyword">await</span> client.<span class="hljs-title function_">listTools</span>();
+<span class="hljs-comment">// tools[0] -&gt; { name: &quot;get_issue&quot;, description: &quot;Get one issue by ID&quot;,</span>
+<span class="hljs-comment">//               inputSchema: { type: &quot;object&quot;, properties: { id: { type: &quot;number&quot; } }, required: [&quot;id&quot;] } }</span></code></pre>
+<p>This is the same &quot;what tools do you have?&quot; request from the MCP section. Nothing new yet.</p>
+<h3>Step 2. Turn schemas into a TypeScript API</h3>
+<p>You need a function that reads a JSON Schema and writes a TypeScript type. Here is a small one. It handles the common cases.</p>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">type</span> <span class="hljs-title class_">Schema</span> = {
+  <span class="hljs-attr">type</span>?: <span class="hljs-built_in">string</span>;
+  <span class="hljs-attr">properties</span>?: <span class="hljs-title class_">Record</span>&lt;<span class="hljs-built_in">string</span>, <span class="hljs-title class_">Schema</span>&gt;;
+  <span class="hljs-attr">required</span>?: <span class="hljs-built_in">string</span>[];
+  <span class="hljs-attr">items</span>?: <span class="hljs-title class_">Schema</span>;
+  <span class="hljs-attr">enum</span>?: <span class="hljs-built_in">unknown</span>[];
+};
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">toTs</span>(<span class="hljs-params"><span class="hljs-attr">s</span>: <span class="hljs-title class_">Schema</span></span>): <span class="hljs-built_in">string</span> {
+  <span class="hljs-keyword">if</span> (s.<span class="hljs-property">enum</span>) <span class="hljs-keyword">return</span> s.<span class="hljs-property">enum</span>.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">v</span> =&gt;</span> <span class="hljs-title class_">JSON</span>.<span class="hljs-title function_">stringify</span>(v)).<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot; | &quot;</span>);
+  <span class="hljs-keyword">switch</span> (s.<span class="hljs-property">type</span>) {
+    <span class="hljs-keyword">case</span> <span class="hljs-string">&quot;string&quot;</span>:  <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;string&quot;</span>;
+    <span class="hljs-keyword">case</span> <span class="hljs-string">&quot;number&quot;</span>:
+    <span class="hljs-keyword">case</span> <span class="hljs-string">&quot;integer&quot;</span>: <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;number&quot;</span>;
+    <span class="hljs-keyword">case</span> <span class="hljs-string">&quot;boolean&quot;</span>: <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;boolean&quot;</span>;
+    <span class="hljs-keyword">case</span> <span class="hljs-string">&quot;array&quot;</span>:   <span class="hljs-keyword">return</span> <span class="hljs-string">`(<span class="hljs-subst">${toTs(s.items ?? {})}</span>)[]`</span>;
+    <span class="hljs-keyword">case</span> <span class="hljs-string">&quot;object&quot;</span>: {
+      <span class="hljs-keyword">const</span> required = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Set</span>(s.<span class="hljs-property">required</span> ?? []);
+      <span class="hljs-keyword">const</span> fields = <span class="hljs-title class_">Object</span>.<span class="hljs-title function_">entries</span>(s.<span class="hljs-property">properties</span> ?? {}).<span class="hljs-title function_">map</span>(
+        <span class="hljs-function">(<span class="hljs-params">[key, value]</span>) =&gt;</span> <span class="hljs-string">`<span class="hljs-subst">${key}</span><span class="hljs-subst">${required.has(key) ? <span class="hljs-string">&quot;&quot;</span> : <span class="hljs-string">&quot;?&quot;</span>}</span>: <span class="hljs-subst">${toTs(value)}</span>`</span>
+      );
+      <span class="hljs-keyword">return</span> <span class="hljs-string">`{ <span class="hljs-subst">${fields.join(<span class="hljs-string">&quot;; &quot;</span>)}</span> }`</span>;
+    }
+    <span class="hljs-attr">default</span>: <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;unknown&quot;</span>;
+  }
+}
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">buildApi</span>(<span class="hljs-params"><span class="hljs-attr">tools</span>: { name: <span class="hljs-built_in">string</span>; description?: <span class="hljs-built_in">string</span>; inputSchema: Schema }[]</span>) {
+  <span class="hljs-keyword">const</span> methods = tools.<span class="hljs-title function_">map</span>(
+    <span class="hljs-function"><span class="hljs-params">t</span> =&gt;</span> <span class="hljs-string">`  /** <span class="hljs-subst">${t.description ?? <span class="hljs-string">&quot;&quot;</span>}</span> */\n  <span class="hljs-subst">${t.name}</span>(input: <span class="hljs-subst">${toTs(t.inputSchema)}</span>): Promise&lt;unknown&gt;;`</span>
+  );
+  <span class="hljs-keyword">return</span> <span class="hljs-string">`declare const codemode: {\n<span class="hljs-subst">${methods.join(<span class="hljs-string">&quot;\n&quot;</span>)}</span>\n};`</span>;
+}</code></pre>
+<p>For the three tools in our example, <code>buildApi(tools)</code> returns this.</p>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">declare</span> <span class="hljs-keyword">const</span> <span class="hljs-attr">codemode</span>: {
+  <span class="hljs-comment">/** List issues for a user */</span>
+  <span class="hljs-title function_">list_issues</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">assignee</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">state</span>?: <span class="hljs-string">&quot;open&quot;</span> | <span class="hljs-string">&quot;closed&quot;</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">unknown</span>&gt;;
+  <span class="hljs-comment">/** Get one issue by ID */</span>
+  <span class="hljs-title function_">get_issue</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">id</span>: <span class="hljs-built_in">number</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">unknown</span>&gt;;
+  <span class="hljs-comment">/** Post a message to a channel */</span>
+  <span class="hljs-title function_">slack_post</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">channel</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">unknown</span>&gt;;
+};</code></pre>
+<p>The return type is <code>unknown</code> because most servers do not describe their output. If a server does publish an output schema, run it through the same function. For production, a library like <code>json-schema-to-typescript</code> handles the many cases this one skips.</p>
+<h3>Step 3. Give the model one tool</h3>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">const</span> runCodeTool = {
+  <span class="hljs-attr">name</span>: <span class="hljs-string">&quot;run_code&quot;</span>,
+  <span class="hljs-attr">description</span>: <span class="hljs-string">&quot;Run JavaScript. Call tools through the `codemode` object. Use console.log to return results.&quot;</span>,
+  <span class="hljs-attr">input_schema</span>: {
+    <span class="hljs-attr">type</span>: <span class="hljs-string">&quot;object&quot;</span>,
+    <span class="hljs-attr">properties</span>: { <span class="hljs-attr">code</span>: { <span class="hljs-attr">type</span>: <span class="hljs-string">&quot;string&quot;</span> } },
+    <span class="hljs-attr">required</span>: [<span class="hljs-string">&quot;code&quot;</span>],
+  },
+};
+
+<span class="hljs-keyword">const</span> system = <span class="hljs-string">`You can use tools by writing code.
+Here is the API:
+
+<span class="hljs-subst">${buildApi(tools)}</span>
+
+Write one script. Await each call. console.log only what you need.
+Write plain JavaScript, not TypeScript.`</span>;</code></pre>
+<p>Pass <code>runCodeTool</code> and <code>system</code> to your model API like any other tool setup. The types are shown to the model for guidance, but the code it writes is plain JavaScript. That keeps the sandbox simple, because there is no compile step. If you want the model to write real TypeScript, add a transpile step with a tool like esbuild.</p>
+<h3>Step 4. Route tool calls back to the MCP server</h3>
+<p>Whatever sandbox you choose, tool calls end up in one function on the trusted side.</p>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">async</span> <span class="hljs-keyword">function</span> <span class="hljs-title function_">callTool</span>(<span class="hljs-params"><span class="hljs-attr">name</span>: <span class="hljs-built_in">string</span>, <span class="hljs-attr">args</span>: <span class="hljs-built_in">unknown</span></span>) {
+  <span class="hljs-keyword">const</span> res = <span class="hljs-keyword">await</span> client.<span class="hljs-title function_">callTool</span>({
+    name,
+    <span class="hljs-attr">arguments</span>: args <span class="hljs-keyword">as</span> <span class="hljs-title class_">Record</span>&lt;<span class="hljs-built_in">string</span>, <span class="hljs-built_in">unknown</span>&gt;,
+  });
+  <span class="hljs-keyword">const</span> text = (res.<span class="hljs-property">content</span> <span class="hljs-keyword">as</span> { <span class="hljs-attr">type</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>?: <span class="hljs-built_in">string</span> }[])
+    .<span class="hljs-title function_">filter</span>(<span class="hljs-function"><span class="hljs-params">c</span> =&gt;</span> c.<span class="hljs-property">type</span> === <span class="hljs-string">&quot;text&quot;</span>)
+    .<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">c</span> =&gt;</span> c.<span class="hljs-property">text</span>)
+    .<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
+  <span class="hljs-keyword">if</span> (res.<span class="hljs-property">isError</span>) <span class="hljs-keyword">throw</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Error</span>(text);
+  <span class="hljs-keyword">try</span> { <span class="hljs-keyword">return</span> <span class="hljs-title class_">JSON</span>.<span class="hljs-title function_">parse</span>(text); } <span class="hljs-keyword">catch</span> { <span class="hljs-keyword">return</span> text; }
+}</code></pre>
+<p>This function is the most important part of the design. It runs outside the sandbox, so it is the right place for API keys, permission checks and logging. You will use it in the gotchas below.</p>
+<h3>Step 5. Run the code, the quick version</h3>
+<p>Here is the simplest possible sandbox, using Node&#39;s built-in <code>vm</code> module.</p>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">import</span> vm <span class="hljs-keyword">from</span> <span class="hljs-string">&quot;node:vm&quot;</span>;
+
+<span class="hljs-keyword">const</span> <span class="hljs-title function_">show</span> = (<span class="hljs-params"><span class="hljs-attr">x</span>: <span class="hljs-built_in">unknown</span></span>) =&gt; (<span class="hljs-keyword">typeof</span> x === <span class="hljs-string">&quot;string&quot;</span> ? x : <span class="hljs-title class_">JSON</span>.<span class="hljs-title function_">stringify</span>(x));
+
+<span class="hljs-keyword">async</span> <span class="hljs-keyword">function</span> <span class="hljs-title function_">runCode</span>(<span class="hljs-params"><span class="hljs-attr">code</span>: <span class="hljs-built_in">string</span></span>): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">string</span>&gt; {
+  <span class="hljs-keyword">const</span> <span class="hljs-attr">logs</span>: <span class="hljs-built_in">string</span>[] = [];
+
+  <span class="hljs-comment">// Any property you read on this object becomes a function that calls the MCP server.</span>
+  <span class="hljs-keyword">const</span> codemode = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Proxy</span>({}, {
+    <span class="hljs-attr">get</span>: <span class="hljs-function">(<span class="hljs-params">_target, <span class="hljs-attr">name</span>: <span class="hljs-built_in">string</span></span>) =&gt;</span> <span class="hljs-function">(<span class="hljs-params"><span class="hljs-attr">input</span>: <span class="hljs-built_in">unknown</span></span>) =&gt;</span> <span class="hljs-title function_">callTool</span>(name, input),
+  });
+
+  <span class="hljs-keyword">const</span> context = vm.<span class="hljs-title function_">createContext</span>({
+    codemode,
+    <span class="hljs-attr">console</span>: { <span class="hljs-attr">log</span>: <span class="hljs-function">(<span class="hljs-params">...<span class="hljs-attr">args</span>: <span class="hljs-built_in">unknown</span>[]</span>) =&gt;</span> logs.<span class="hljs-title function_">push</span>(args.<span class="hljs-title function_">map</span>(show).<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot; &quot;</span>)) },
+  });
+
+  <span class="hljs-keyword">try</span> {
+    <span class="hljs-keyword">const</span> script = <span class="hljs-keyword">new</span> vm.<span class="hljs-title class_">Script</span>(<span class="hljs-string">`(async () =&gt; {\n<span class="hljs-subst">${code}</span>\n})()`</span>);
+    <span class="hljs-keyword">await</span> <span class="hljs-title class_">Promise</span>.<span class="hljs-title function_">race</span>([
+      script.<span class="hljs-title function_">runInContext</span>(context, { <span class="hljs-attr">timeout</span>: <span class="hljs-number">5_000</span> }), <span class="hljs-comment">// stops endless synchronous loops</span>
+      <span class="hljs-keyword">new</span> <span class="hljs-title class_">Promise</span>(<span class="hljs-function">(<span class="hljs-params">_, reject</span>) =&gt;</span> <span class="hljs-built_in">setTimeout</span>(<span class="hljs-function">() =&gt;</span> <span class="hljs-title function_">reject</span>(<span class="hljs-keyword">new</span> <span class="hljs-title class_">Error</span>(<span class="hljs-string">&quot;timed out&quot;</span>)), <span class="hljs-number">30_000</span>)),
+    ]);
+  } <span class="hljs-keyword">catch</span> (err) {
+    logs.<span class="hljs-title function_">push</span>(<span class="hljs-string">`Error: <span class="hljs-subst">${(err <span class="hljs-keyword">as</span> <span class="hljs-built_in">Error</span>).message}</span>`</span>); <span class="hljs-comment">// the model gets to see this and fix its code</span>
+  }
+
+  <span class="hljs-keyword">return</span> logs.<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
+}</code></pre>
+<p>Then wire it into your normal agent loop.</p>
+<pre><code class="hljs language-ts"><span class="hljs-comment">// inside the loop you already have</span>
+<span class="hljs-keyword">if</span> (toolCall.<span class="hljs-property">name</span> === <span class="hljs-string">&quot;run_code&quot;</span>) {
+  <span class="hljs-keyword">const</span> output = <span class="hljs-keyword">await</span> <span class="hljs-title function_">runCode</span>(toolCall.<span class="hljs-property">input</span>.<span class="hljs-property">code</span>);
+  messages.<span class="hljs-title function_">push</span>(<span class="hljs-title function_">toolResult</span>(toolCall.<span class="hljs-property">id</span>, output));
+}</code></pre>
+<p>With this, the whole flow works. The model writes a script, the script calls <code>codemode.get_issue(...)</code>, the proxy calls <code>callTool</code>, and the model only sees the <code>console.log</code> output.</p>
+<p><strong>But do not ship this.</strong> Node&#39;s own docs say <code>vm</code> is not a security mechanism. The script can reach the real <code>process</code> object through the functions you handed it, and from there it can read files and use the network. That breaks the rule from section 3, no internet and no keys. It is fine for learning and wrong for running anything a model wrote.</p>
+<h3>Step 6. Make the sandbox real</h3>
+<p>The good news is that you only need to swap the engine. The bridge stays the same.</p>
+<p>The idea is that the sandbox gets exactly one capability, a function that sends a message out and waits for an answer. Everything else is missing, including files, network and environment variables.</p>
+<pre><code class="hljs">script calls codemode.get_issue({ id: 1041 })
+  -&gt; proxy inside the sandbox sends { id: 7, tool: "get_issue", args: { id: 1041 } }
+  -&gt; host receives it and runs callTool("get_issue", { id: 1041 })
+  -&gt; host sends back { id: 7, result: { ... } }
+  -&gt; proxy resolves the promise, and the script continues</code></pre>
+<p>Here is the proxy that runs inside the sandbox. It looks the same for every engine, and only <code>send</code> changes.</p>
+<pre><code class="hljs language-js"><span class="hljs-keyword">let</span> nextId = <span class="hljs-number">0</span>;
+<span class="hljs-keyword">const</span> pending = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Map</span>();
+
+<span class="hljs-keyword">const</span> codemode = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Proxy</span>({}, {
+  <span class="hljs-attr">get</span>: <span class="hljs-function">(<span class="hljs-params">_target, tool</span>) =&gt;</span> <span class="hljs-function">(<span class="hljs-params">args</span>) =&gt;</span>
+    <span class="hljs-keyword">new</span> <span class="hljs-title class_">Promise</span>(<span class="hljs-function">(<span class="hljs-params">resolve, reject</span>) =&gt;</span> {
+      <span class="hljs-keyword">const</span> id = nextId++;
+      pending.<span class="hljs-title function_">set</span>(id, { resolve, reject });
+      <span class="hljs-title function_">send</span>({ <span class="hljs-attr">type</span>: <span class="hljs-string">&quot;call&quot;</span>, id, tool, args }); <span class="hljs-comment">// the only door out of the sandbox</span>
+    }),
+});
+
+<span class="hljs-keyword">function</span> <span class="hljs-title function_">onMessage</span>(<span class="hljs-params">msg</span>) { <span class="hljs-comment">// the host calls this with each reply</span>
+  <span class="hljs-keyword">const</span> p = pending.<span class="hljs-title function_">get</span>(msg.<span class="hljs-property">id</span>);
+  pending.<span class="hljs-title function_">delete</span>(msg.<span class="hljs-property">id</span>);
+  msg.<span class="hljs-property">error</span> ? p.<span class="hljs-title function_">reject</span>(<span class="hljs-keyword">new</span> <span class="hljs-title class_">Error</span>(msg.<span class="hljs-property">error</span>)) : p.<span class="hljs-title function_">resolve</span>(msg.<span class="hljs-property">result</span>);
+}</code></pre>
+<p>The host loop is the mirror image. It listens for <code>call</code> messages, runs <code>callTool</code>, and sends the reply.</p>
+<p>These are your options for the engine.</p>
+<table>
+<thead>
+<tr>
+<th>Engine</th>
+<th>How isolated</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>node:vm</code></td>
+<td>Not at all</td>
+<td>Learning only</td>
+</tr>
+<tr>
+<td>Worker thread</td>
+<td>Weak</td>
+<td>Separate thread, but it has the same permissions as your app</td>
+</tr>
+<tr>
+<td><code>isolated-vm</code></td>
+<td>Good</td>
+<td>A separate V8 isolate with no Node APIs by default. It is a native add-on</td>
+</tr>
+<tr>
+<td>QuickJS compiled to WebAssembly</td>
+<td>Strong</td>
+<td>Tiny and has no Node APIs at all. Slower than V8</td>
+</tr>
+<tr>
+<td>Deno subprocess with no permission flags</td>
+<td>Strong</td>
+<td>Separate process. No file, network or environment access unless you grant it. Needs Deno installed</td>
+</tr>
+<tr>
+<td>Container or microVM</td>
+<td>Strongest</td>
+<td>More startup time and more infrastructure</td>
+</tr>
+<tr>
+<td>Cloudflare Worker isolate</td>
+<td>Strong</td>
+<td>Managed for you. This is what Cloudflare&#39;s version uses</td>
+</tr>
+</tbody></table>
+<p>If you are not sure which to pick, start with QuickJS or a no-permission Deno subprocess. They are the easiest strong options to run on your own machine.</p>
+<h3>Gotchas you will hit</h3>
+<p><strong>Scripts can log too much.</strong> If the model writes <code>console.log(issues)</code> on a 10,000 row result, you have rebuilt the original problem. Cut the output at a limit, like 10,000 characters, and add a note like &quot;output truncated, filter in code next time&quot;.</p>
+<p><strong>Errors should go back to the model.</strong> If the script crashes with <code>TypeError: Cannot read properties of undefined (reading &#39;title&#39;)</code>, return that text. The model can read it, fix the script and try again. That is what the <code>catch</code> block in step 5 does.</p>
+<p><strong>A script can call a tool 100 times.</strong> Direct tool calls were slow, which accidentally limited the damage. A loop in a script is not slow. Put permission checks inside <code>callTool</code>. For example, only allow <code>slack_post</code> once per run, or ask the user before any tool that writes.</p>
+<p><strong>A script can fail halfway.</strong> If it posts to Slack and then crashes, the post is already out. Tell the model to do reads first and writes last.</p>
+<p><strong>Tool names are not always valid JavaScript names.</strong> A tool called <code>get-issue</code> cannot be called as <code>codemode.get-issue()</code>. Rename it to <code>get_issue</code> when you build the API, and keep a map back to the real name for <code>callTool</code>.</p>
+<p><strong>A big API takes up context.</strong> If you connect many servers, the generated TypeScript gets long, and you are paying for it on every request again. Anthropic&#39;s engineering team suggests letting the agent browse the API on demand, for example by listing a folder of tool files and reading only the ones it needs.</p>
+<h2>5. Claude Code&#39;s Code Mode</h2>
+<p>Claude Code now has its own experimental version of this idea. It is off by default. You turn it on with an environment variable.</p>
+<pre><code class="hljs">CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude</code></pre>
+<p>Normally, Claude Code runs one tool at a time. It runs a search, reads the result, then edits a file. With Code Mode on, Claude writes a JavaScript program that does several of those steps at once. Here is the example from its docs.</p>
+<pre><code class="hljs language-javascript"><span class="hljs-keyword">const</span> files = <span class="hljs-keyword">await</span> $<span class="hljs-string">`rg -l &quot;function retryPolicy&quot; src`</span>.<span class="hljs-title function_">text</span>();
+<span class="hljs-keyword">const</span> target = files.<span class="hljs-title function_">trim</span>().<span class="hljs-title function_">split</span>(<span class="hljs-string">&quot;\n&quot;</span>)[<span class="hljs-number">0</span>];
+<span class="hljs-keyword">await</span> <span class="hljs-title function_">edit</span>(target, <span class="hljs-string">&quot;maxAttempts: 3&quot;</span>, <span class="hljs-string">&quot;maxAttempts: 5&quot;</span>);
+({ <span class="hljs-attr">edited</span>: target, <span class="hljs-attr">tests</span>: $<span class="hljs-string">`npm test -- retryPolicy`</span>.<span class="hljs-title function_">nothrow</span>() });</code></pre>
+<p>The last expression is what Claude sees. This is the same trade as the one you just built. Several steps become one, and the model reads only the result.</p>
+<p>A few details from the docs.</p>
+<ul>
+<li>The code runs in your Claude Code session, on your machine.</li>
+<li>Your sandbox settings only cover shell commands that the code runs. The JavaScript itself, and its file, web and MCP calls, run outside the sandbox. The docs suggest a container or VM if you want everything isolated.</li>
+<li>Your permission rules and hooks still apply to each call the code makes.</li>
+<li>It is marked experimental and the docs say it may change or be removed in any release.</li>
+</ul>
+<p>The docs do not describe the runtime or the full list of helper functions, so you cannot map it onto the design above step by step. It is a good sign that more tools are moving toward this pattern, but if you want to know exactly how it works, building your own is the clearest way to find out.</p>
+<p>Docs: <a href="https://code.claude.com/docs/en/code-mode">Run tool calls from code with Code Mode</a></p>
+
+      </article>
+    </div>
+  </section>
+</main>
+
+<footer>
+  &copy; 2026 Majid Alikhani.
+</footer>
+
+</body>
+</html>
