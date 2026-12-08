@@ -129,38 +129,8 @@ call slack_post(...)    -&gt; ok</code></pre>
 <li>Models have seen a huge amount of real code in training, but far fewer tool call examples. They are better at writing code than at emitting tool calls.</li>
 <li>With a script, the data flows between calls inside the code. It does not pass through the model each time.</li>
 </ul>
-<h3>Same task, new approach</h3>
-<p>Task: &quot;Find my 3 most recent open issues and post a summary in Slack.&quot;</p>
-<p><strong>Step 1. The tools become a typed API.</strong> When the agent connects to an MCP server, it still asks &quot;what tools do you have?&quot; The reply is the same JSON Schema as before. The difference is what happens next. The SDK converts each schema into a TypeScript definition.</p>
-<pre><code class="hljs language-ts"><span class="hljs-keyword">declare</span> <span class="hljs-keyword">const</span> <span class="hljs-attr">codemode</span>: {
-  <span class="hljs-comment">/** List issues for a user */</span>
-  <span class="hljs-title function_">list_issues</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">assignee</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">state</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-title class_">Issue</span>[]&gt;;
-  <span class="hljs-comment">/** Get one issue by ID */</span>
-  <span class="hljs-title function_">get_issue</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">id</span>: <span class="hljs-built_in">number</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-title class_">IssueDetail</span>&gt;;
-  <span class="hljs-comment">/** Post a message to a channel */</span>
-  <span class="hljs-title function_">slack_post</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">channel</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">void</span>&gt;;
-};</code></pre>
-<p>The tool names become method names. The input schema becomes the input type. The description becomes a comment. Nobody has to change their MCP server for this. It is built from what the server already publishes.</p>
-<p><strong>Step 2. The model gets one tool, <code>run_code</code>.</strong> The tool list in its context window is now a single entry, plus the TypeScript API above. The model writes a script.</p>
-<pre><code class="hljs language-ts"><span class="hljs-keyword">const</span> issues = <span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">list_issues</span>({ <span class="hljs-attr">assignee</span>: <span class="hljs-string">&quot;me&quot;</span>, <span class="hljs-attr">state</span>: <span class="hljs-string">&quot;open&quot;</span> });
-
-<span class="hljs-keyword">const</span> recent = issues
-  .<span class="hljs-title function_">sort</span>(<span class="hljs-function">(<span class="hljs-params">a, b</span>) =&gt;</span> b.<span class="hljs-property">createdAt</span> - a.<span class="hljs-property">createdAt</span>)
-  .<span class="hljs-title function_">slice</span>(<span class="hljs-number">0</span>, <span class="hljs-number">3</span>);
-
-<span class="hljs-keyword">const</span> details = <span class="hljs-keyword">await</span> <span class="hljs-title class_">Promise</span>.<span class="hljs-title function_">all</span>(
-  recent.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">i</span> =&gt;</span> codemode.<span class="hljs-title function_">get_issue</span>({ <span class="hljs-attr">id</span>: i.<span class="hljs-property">id</span> }))
-);
-
-<span class="hljs-keyword">const</span> text = details.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">d</span> =&gt;</span> <span class="hljs-string">`#<span class="hljs-subst">${d.id}</span>: <span class="hljs-subst">${d.title}</span>`</span>).<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
-<span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">slack_post</span>({ <span class="hljs-attr">channel</span>: <span class="hljs-string">&quot;#dev&quot;</span>, text });
-
-<span class="hljs-variable language_">console</span>.<span class="hljs-title function_">log</span>(<span class="hljs-string">&quot;Posted summary of&quot;</span>, details.<span class="hljs-property">length</span>, <span class="hljs-string">&quot;issues&quot;</span>);</code></pre>
-<p><strong>Step 3. The harness runs the script in a sandbox.</strong> Each time the script calls <code>codemode.get_issue(...)</code>, the call goes out of the sandbox to the harness. The harness sends a normal MCP request to the real server and passes the answer back into the script.</p>
-<p><strong>Step 4. Only the final output returns to the model.</strong> The model gets back one line.</p>
-<pre><code class="hljs">Posted summary of 3 issues</code></pre>
 <h3>What the model sees up front</h3>
-<p>Here is the same three-tool setup in both modes, before the user has typed anything.</p>
+<p>Say your agent is connected to three tools. Here is what the model sees in each mode, before the user has typed anything.</p>
 <p><strong>Vanilla MCP.</strong> The model gets three separate tool definitions.</p>
 <pre><code class="hljs language-json"><span class="hljs-punctuation">[</span>
   <span class="hljs-punctuation">{</span>
@@ -214,6 +184,27 @@ call slack_post(...)    -&gt; ok</code></pre>
 };</code></pre>
 <p>Both carry the same information. I measured them, and with these three tools each comes to about 560 characters. The TypeScript signatures are shorter per tool, but code mode pays a fixed cost for the <code>run_code</code> definition.</p>
 <p>So code mode does <strong>not</strong> shrink the up-front load. With 150 tools, both versions still list 150 tools. The savings come later, from what happens to the results. That is why some designs add on-demand loading of tool definitions, which section 4 covers.</p>
+<h3>Same task, new approach</h3>
+<p>Task: &quot;Find my 3 most recent open issues and post a summary in Slack.&quot;</p>
+<p><strong>Step 1. The tools become a typed API.</strong> When the agent connects to an MCP server, it still asks &quot;what tools do you have?&quot; The reply is the same JSON Schema as before. The difference is what happens next. The SDK converts each schema into a TypeScript signature, like the ones shown above. The tool name becomes a method name, the input schema becomes the input type, and the description becomes a comment. Nobody has to change their MCP server for this. It is built from what the server already publishes.</p>
+<p><strong>Step 2. The model gets one tool, <code>run_code</code>.</strong> The tool list in its context window is now a single entry, plus the TypeScript API shown above. The model writes a script.</p>
+<pre><code class="hljs language-ts"><span class="hljs-keyword">const</span> issues = <span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">list_issues</span>({ <span class="hljs-attr">assignee</span>: <span class="hljs-string">&quot;me&quot;</span>, <span class="hljs-attr">state</span>: <span class="hljs-string">&quot;open&quot;</span> });
+
+<span class="hljs-keyword">const</span> recent = issues
+  .<span class="hljs-title function_">sort</span>(<span class="hljs-function">(<span class="hljs-params">a, b</span>) =&gt;</span> b.<span class="hljs-property">createdAt</span> - a.<span class="hljs-property">createdAt</span>)
+  .<span class="hljs-title function_">slice</span>(<span class="hljs-number">0</span>, <span class="hljs-number">3</span>);
+
+<span class="hljs-keyword">const</span> details = <span class="hljs-keyword">await</span> <span class="hljs-title class_">Promise</span>.<span class="hljs-title function_">all</span>(
+  recent.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">i</span> =&gt;</span> codemode.<span class="hljs-title function_">get_issue</span>({ <span class="hljs-attr">id</span>: i.<span class="hljs-property">id</span> }))
+);
+
+<span class="hljs-keyword">const</span> text = details.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">d</span> =&gt;</span> <span class="hljs-string">`#<span class="hljs-subst">${d.id}</span>: <span class="hljs-subst">${d.title}</span>`</span>).<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
+<span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">slack_post</span>({ <span class="hljs-attr">channel</span>: <span class="hljs-string">&quot;#dev&quot;</span>, text });
+
+<span class="hljs-variable language_">console</span>.<span class="hljs-title function_">log</span>(<span class="hljs-string">&quot;Posted summary of&quot;</span>, details.<span class="hljs-property">length</span>, <span class="hljs-string">&quot;issues&quot;</span>);</code></pre>
+<p><strong>Step 3. The harness runs the script in a sandbox.</strong> Each time the script calls <code>codemode.get_issue(...)</code>, the call goes out of the sandbox to the harness. The harness sends a normal MCP request to the real server and passes the answer back into the script.</p>
+<p><strong>Step 4. Only the final output returns to the model.</strong> The model gets back one line.</p>
+<pre><code class="hljs">Posted summary of 3 issues</code></pre>
 <h3>Before and after</h3>
 <table>
 <thead>
