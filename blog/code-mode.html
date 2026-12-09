@@ -182,7 +182,6 @@ call slack_post(...)    -&gt; ok</code></pre>
   <span class="hljs-comment">/** Post a message to a channel */</span>
   <span class="hljs-title function_">slack_post</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">channel</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">unknown</span>&gt;;
 };</code></pre>
-<p>Both carry the same information. I measured them, and with these three tools each comes to about 560 characters. The TypeScript signatures are shorter per tool, but code mode pays a fixed cost for the <code>run_code</code> definition.</p>
 <p>So code mode does <strong>not</strong> shrink the up-front load. With 150 tools, both versions still list 150 tools. The savings come later, from what happens to the results. That is why some designs add on-demand loading of tool definitions, which section 4 covers.</p>
 <h3>Same task, new approach</h3>
 <p>Task: &quot;Find my 3 most recent open issues and post a summary in Slack.&quot;</p>
