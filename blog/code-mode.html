@@ -398,7 +398,7 @@ Write plain JavaScript, not TypeScript.`</span>;</code></pre>
   messages.<span class="hljs-title function_">push</span>(<span class="hljs-title function_">toolResult</span>(toolCall.<span class="hljs-property">id</span>, output));
 }</code></pre>
 <p>With this, the whole flow works. The model writes a script, the script calls <code>codemode.get_issue(...)</code>, the proxy calls <code>callTool</code>, and the model only sees the <code>console.log</code> output.</p>
-<p><strong>But do not ship this.</strong> Node&#39;s own docs say <code>vm</code> is not a security mechanism. The script can reach the real <code>process</code> object through the functions you handed it, and from there it can read files and use the network. That breaks the rule from section 3, no internet and no keys. It is fine for learning and wrong for running anything a model wrote.</p>
+<p><strong>But do not ship this.</strong> Node&#39;s own docs say <code>vm</code> is not a security mechanism. The script can reach the real <code>process</code> object through the functions you handed it, and from there it can read files and use the network.</p>
 <h3>Step 6. Make the sandbox real</h3>
 <p>The good news is that you only need to swap the engine. The bridge stays the same.</p>
 <p>The idea is that the sandbox gets exactly one capability, a function that sends a message out and waits for an answer. Everything else is missing, including files, network and environment variables.</p>
