@@ -30,7 +30,7 @@
 <h2>1. What is a tool call?</h2>
 <p>A language model can only produce text. It can&#39;t check the weather, read your calendar or query a database. It only knows what was in its training data and what you put in the prompt.</p>
 <p>Tool calling fixes this. You give the model a list of tools it can use, and the model can ask to use one.</p>
-<p>This does not come for free. Models are specifically trained for it. During training, they see many examples of choosing a tool and writing a correctly formatted request for it. A model that never saw this training would just write text about the weather, not a request your program can act on.</p>
+<p>Many models are trained to choose tools and format requests. Prompting alone can also work, though the results may be less reliable.</p>
 <p>Here is how it works:</p>
 <ol>
 <li>You put a list of available tools in the model&#39;s context window. Each one has a name, a short description and the inputs it takes.</li>
@@ -111,22 +111,22 @@
 <p>You wrote no tool definitions and no GitHub-specific code. If GitHub adds a new tool next month, the app finds it the next time it connects. If you switch to a different MCP app, the same server works there too.</p>
 <h3>Where it hurts</h3>
 <p>MCP made connecting easy, so people connect many servers. Here is what that looks like.</p>
-<p><strong>Tool definitions cost tokens.</strong> Say you connect GitHub, Slack, Jira, Google Drive and a database server. If each offers about 30 tools, that is 150 tool descriptions in the context window on every request, before the user types anything. (These numbers are made up to show the idea. Real servers vary.)</p>
-<p><strong>Every result goes through the model, one step at a time.</strong> Take the task &quot;Find my 3 most recent open issues and post a summary in Slack.&quot;</p>
+<p><strong>Tool definitions cost tokens.</strong> Say you connect GitHub, Slack, Jira, Google Drive and a database server. If each offers about 30 tools and the host sends them all, that is 150 tool definitions in every request. (These numbers are made up to show the idea. Real servers vary.)</p>
+<p><strong>Intermediate results cost tokens too.</strong> Take the task "Find my 3 most recent open issues and post a summary in Slack." Assume our example tools return 200 issue IDs and creation dates in one call, and we need a separate call for each title.</p>
 <pre><code class="hljs">call list_issues(...)   -&gt; returns 200 issues, all pushed into context
 call get_issue(1041)    -&gt; full issue
 call get_issue(1038)    -&gt; full issue
 call get_issue(1035)    -&gt; full issue
 call slack_post(...)    -&gt; ok</code></pre>
-<p>That is 5 trips to the model. The model reads 200 issues to use 3, and copies each ID by hand into the next call.</p>
+<p>That is 5 tool calls. Counting the final answer, it takes 6 model turns if the calls run one at a time, or 4 if the model requests all three issue details in one turn. Either way, the model reads 200 issues to pick 3 and copies their IDs into the next calls.</p>
 <p><strong>Mistakes are easy.</strong> With 150 tools, <code>get_issue</code> (GitHub), <code>get_ticket</code> (Jira) and <code>get_document</code> (Drive) look alike. The model can pick the wrong one or pass the wrong ID.</p>
 <p><strong>Servers get dumbed down.</strong> A real issue API may filter by assignee, state, label and date in one request. A server designer worried about confusing the model might ship a plain <code>list_issues</code> with no filters, so the model has to filter the results itself.</p>
-<p>MCP itself is not the problem. The problem is how the model uses it, which is one tool call at a time. That is where code mode comes in.</p>
+<p>MCP allows parallel calls. The extra model turns come when one call depends on the result of another. That is where code mode comes in.</p>
 <h2>3. What is code mode?</h2>
-<p>Code mode as an idea was introduced by Cloudflare in 2025. The idea is short. Keep MCP, but stop showing the model a list of tools to call. Show it a code API instead, and let it write a script.</p>
+<p>Cloudflare popularized <a href="https://blog.cloudflare.com/code-mode/">code mode for MCP</a> in 2025. The idea is simple. Give the model a code API and let it write a script that calls the tools.</p>
 <p>Cloudflare gives two reasons this should work better.</p>
 <ul>
-<li>Models have seen a huge amount of real code in training, but far fewer tool call examples. They are better at writing code than at emitting tool calls.</li>
+<li>Cloudflare argues that models may be better at writing code than making individual tool calls because they have seen so much code during training.</li>
 <li>With a script, the data flows between calls inside the code. It does not pass through the model each time.</li>
 </ul>
 <h3>What the model sees up front</h3>
@@ -182,25 +182,20 @@ call slack_post(...)    -&gt; ok</code></pre>
   <span class="hljs-comment">/** Post a message to a channel */</span>
   <span class="hljs-title function_">slack_post</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">channel</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">unknown</span>&gt;;
 };</code></pre>
-<p>So code mode does <strong>not</strong> shrink the up-front load. With 150 tools, both versions still list 150 tools. The savings come later, from what happens to the results. That is why some designs add on-demand loading of tool definitions, which section 4 covers.</p>
+<p>Code mode can save tokens both up front and between calls. With the approach above, the model sees a signature for every tool. Loading definitions on demand can cut that initial cost. Even with all the signatures up front, the model can write one script instead of reading each intermediate result and generating the next call.</p>
 <h3>Same task, new approach</h3>
 <p>Task: &quot;Find my 3 most recent open issues and post a summary in Slack.&quot;</p>
 <p><strong>Step 1. The tools become a typed API.</strong> When the agent connects to an MCP server, it still asks &quot;what tools do you have?&quot; The reply is the same JSON Schema as before. The difference is what happens next. The SDK converts each schema into a TypeScript signature, like the ones shown above. The tool name becomes a method name, the input schema becomes the input type, and the description becomes a comment. Nobody has to change their MCP server for this. It is built from what the server already publishes.</p>
-<p><strong>Step 2. The model gets one tool, <code>run_code</code>.</strong> The tool list in its context window is now a single entry, plus the TypeScript API shown above. The model writes a script.</p>
-<pre><code class="hljs language-ts"><span class="hljs-keyword">const</span> issues = <span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">list_issues</span>({ <span class="hljs-attr">assignee</span>: <span class="hljs-string">&quot;me&quot;</span>, <span class="hljs-attr">state</span>: <span class="hljs-string">&quot;open&quot;</span> });
+<p><strong>Step 2. The model gets one tool, <code>run_code</code>.</strong> It also sees the TypeScript API above. Here is the logic of its script in pseudocode.</p>
+<pre><code class="hljs">issues = codemode.list_issues({ assignee: "me", state: "open" })
+if issues is empty:
+    log "No open issues" and stop
 
-<span class="hljs-keyword">const</span> recent = issues
-  .<span class="hljs-title function_">sort</span>(<span class="hljs-function">(<span class="hljs-params">a, b</span>) =&gt;</span> b.<span class="hljs-property">createdAt</span> - a.<span class="hljs-property">createdAt</span>)
-  .<span class="hljs-title function_">slice</span>(<span class="hljs-number">0</span>, <span class="hljs-number">3</span>);
-
-<span class="hljs-keyword">const</span> details = <span class="hljs-keyword">await</span> <span class="hljs-title class_">Promise</span>.<span class="hljs-title function_">all</span>(
-  recent.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">i</span> =&gt;</span> codemode.<span class="hljs-title function_">get_issue</span>({ <span class="hljs-attr">id</span>: i.<span class="hljs-property">id</span> }))
-);
-
-<span class="hljs-keyword">const</span> text = details.<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">d</span> =&gt;</span> <span class="hljs-string">`#<span class="hljs-subst">${d.id}</span>: <span class="hljs-subst">${d.title}</span>`</span>).<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
-<span class="hljs-keyword">await</span> codemode.<span class="hljs-title function_">slack_post</span>({ <span class="hljs-attr">channel</span>: <span class="hljs-string">&quot;#dev&quot;</span>, text });
-
-<span class="hljs-variable language_">console</span>.<span class="hljs-title function_">log</span>(<span class="hljs-string">&quot;Posted summary of&quot;</span>, details.<span class="hljs-property">length</span>, <span class="hljs-string">&quot;issues&quot;</span>);</code></pre>
+recent = take up to 3 issues with the newest creation dates
+details = in parallel, fetch codemode.get_issue({ id: issue.id }) for each issue in recent
+text = join the issue numbers and titles, one per line
+codemode.slack_post({ channel: "#dev", text })
+log "Posted summary of", count(details), "issues"</code></pre>
 <p><strong>Step 3. The harness runs the script in a sandbox.</strong> Each time the script calls <code>codemode.get_issue(...)</code>, the call goes out of the sandbox to the harness. The harness sends a normal MCP request to the real server and passes the answer back into the script.</p>
 <p><strong>Step 4. Only the final output returns to the model.</strong> The model gets back one line.</p>
 <pre><code class="hljs">Posted summary of 3 issues</code></pre>
@@ -214,9 +209,9 @@ call slack_post(...)    -&gt; ok</code></pre>
 </tr>
 </thead>
 <tbody><tr>
-<td>Trips to the model</td>
-<td>5</td>
-<td>1 to write, 1 to read the result</td>
+<td>Model turns including the final answer</td>
+<td>6 sequentially, or 4 with parallel lookups</td>
+<td>2 (write the script, then read the result and answer)</td>
 </tr>
 <tr>
 <td>The 200 issues</td>
@@ -240,22 +235,22 @@ call slack_post(...)    -&gt; ok</code></pre>
 </tr>
 </tbody></table>
 <h3>Where does the code actually run?</h3>
-<p>There are three places involved, and the script runs in the middle one.</p>
+<p>In this example, the script runs on the agent side. Other designs run it <a href="https://blog.cloudflare.com/code-mode-mcp/">on the MCP server</a> itself, as Cloudflare does with its API.</p>
 <pre><code class="hljs">LLM provider        Generates text, including the script. Runs nothing.
       |
 Your agent machine  The harness and the sandbox. The script runs here.
       |
 MCP servers         GitHub, Slack and so on. Run their own tools only.</code></pre>
 <ul>
-<li><strong>Not on the MCP server.</strong> GitHub&#39;s server never sees your script. It only receives normal MCP requests, one per tool call. It cannot tell code mode is being used.</li>
+<li><strong>MCP servers.</strong> In our example, GitHub and Slack receive individual tool calls. They never see the script.</li>
 <li><strong>Not at the LLM provider.</strong> The model only writes the script as text.</li>
 <li><strong>On the agent side.</strong> The sandbox lives next to the harness, and you choose the engine. Cloudflare runs the agent on its own Workers platform, and the sandbox is a V8 isolate that the agent starts for each script. On your own machine or server you could use a different sandbox. The next section shows how.</li>
 </ul>
-<p>Being on the same machine does not mean being trusted. The sandbox is isolated from the harness.</p>
+<p>In this design, the sandbox limits what the script can do.</p>
 <ul>
-<li>It has no internet access. Global <code>fetch()</code> and <code>connect()</code> throw errors.</li>
+<li>It blocks direct network access.</li>
 <li>It holds no API keys. The harness keeps the tokens and adds them when it forwards a call to the MCP server.</li>
-<li>Its only way out is the <code>codemode</code> API, which is wired to the harness. The script can call GitHub&#39;s tools and nothing else.</li>
+<li>The script can only reach the GitHub and Slack tools that the harness allows through <code>codemode</code>.</li>
 </ul>
 <h3>The extra hop</h3>
 <p>The script&#39;s calls go sandbox, then harness, then MCP server. That looks like an extra step compared to the harness calling the server directly. But in the old setup the harness was already in the middle. What code mode removes is not network hops. It removes trips to the model, which take seconds and cost tokens. A local call from the sandbox to the harness takes a tiny fraction of that.</p>
@@ -267,7 +262,7 @@ MCP servers         GitHub, Slack and so on. Run their own tools only.</code></p
 <li>Give the model one tool, <code>run_code</code>.</li>
 <li>Run the code in a sandbox, and route each tool call back to the real MCP server.</li>
 </ol>
-<p>The examples below use Node, TypeScript and the official MCP TypeScript SDK. They are small on purpose, to show the shape of the thing.</p>
+<p>The examples start with Node, TypeScript and the official MCP TypeScript SDK. Steps 4 to 6 use pseudocode to show how the pieces fit together.</p>
 <h3>Step 1. Connect and list the tools</h3>
 <pre><code class="hljs language-ts"><span class="hljs-keyword">import</span> { <span class="hljs-title class_">Client</span> } <span class="hljs-keyword">from</span> <span class="hljs-string">&quot;@modelcontextprotocol/sdk/client/index.js&quot;</span>;
 <span class="hljs-keyword">import</span> { <span class="hljs-title class_">StdioClientTransport</span> } <span class="hljs-keyword">from</span> <span class="hljs-string">&quot;@modelcontextprotocol/sdk/client/stdio.js&quot;</span>;
@@ -325,7 +320,7 @@ MCP servers         GitHub, Slack and so on. Run their own tools only.</code></p
   <span class="hljs-comment">/** Post a message to a channel */</span>
   <span class="hljs-title function_">slack_post</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">channel</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">unknown</span>&gt;;
 };</code></pre>
-<p>The return type is <code>unknown</code> because most servers do not describe their output. If a server does publish an output schema, run it through the same function. For production, a library like <code>json-schema-to-typescript</code> handles the many cases this one skips.</p>
+<p>The return type is <code>unknown</code> because these example tools omit output schemas. If a server publishes an output schema, run it through the same function. For production, a library like <code>json-schema-to-typescript</code> handles the many cases this one skips.</p>
 <h3>Step 3. Give the model one tool</h3>
 <pre><code class="hljs language-ts"><span class="hljs-keyword">const</span> runCodeTool = {
   <span class="hljs-attr">name</span>: <span class="hljs-string">&quot;run_code&quot;</span>,
@@ -346,86 +341,41 @@ Write one script. Await each call. console.log only what you need.
 Write plain JavaScript, not TypeScript.`</span>;</code></pre>
 <p>Pass <code>runCodeTool</code> and <code>system</code> to your model API like any other tool setup. The types are shown to the model for guidance, but the code it writes is plain JavaScript. That keeps the sandbox simple, because there is no compile step. If you want the model to write real TypeScript, add a transpile step with a tool like esbuild.</p>
 <h3>Step 4. Route tool calls back to the MCP server</h3>
-<p>Whatever sandbox you choose, tool calls end up in one function on the trusted side.</p>
-<pre><code class="hljs language-ts"><span class="hljs-keyword">async</span> <span class="hljs-keyword">function</span> <span class="hljs-title function_">callTool</span>(<span class="hljs-params"><span class="hljs-attr">name</span>: <span class="hljs-built_in">string</span>, <span class="hljs-attr">args</span>: <span class="hljs-built_in">unknown</span></span>) {
-  <span class="hljs-keyword">const</span> res = <span class="hljs-keyword">await</span> client.<span class="hljs-title function_">callTool</span>({
-    name,
-    <span class="hljs-attr">arguments</span>: args <span class="hljs-keyword">as</span> <span class="hljs-title class_">Record</span>&lt;<span class="hljs-built_in">string</span>, <span class="hljs-built_in">unknown</span>&gt;,
-  });
-  <span class="hljs-keyword">const</span> text = (res.<span class="hljs-property">content</span> <span class="hljs-keyword">as</span> { <span class="hljs-attr">type</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>?: <span class="hljs-built_in">string</span> }[])
-    .<span class="hljs-title function_">filter</span>(<span class="hljs-function"><span class="hljs-params">c</span> =&gt;</span> c.<span class="hljs-property">type</span> === <span class="hljs-string">&quot;text&quot;</span>)
-    .<span class="hljs-title function_">map</span>(<span class="hljs-function"><span class="hljs-params">c</span> =&gt;</span> c.<span class="hljs-property">text</span>)
-    .<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
-  <span class="hljs-keyword">if</span> (res.<span class="hljs-property">isError</span>) <span class="hljs-keyword">throw</span> <span class="hljs-keyword">new</span> <span class="hljs-title class_">Error</span>(text);
-  <span class="hljs-keyword">try</span> { <span class="hljs-keyword">return</span> <span class="hljs-title class_">JSON</span>.<span class="hljs-title function_">parse</span>(text); } <span class="hljs-keyword">catch</span> { <span class="hljs-keyword">return</span> text; }
-}</code></pre>
+<p>Whatever sandbox you choose, route calls through a trusted function on the host. In pseudocode, it works like this.</p>
+<pre><code class="hljs">callTool(name, args):
+    look up the MCP client for this tool
+    validate the arguments and check permissions
+    result = await client.callTool({ name, arguments: args })
+    if result.isError: raise a tool error
+    if result.structuredContent is present: return result.structuredContent
+    return the text blocks, parsing JSON if the tool promises JSON</code></pre>
 <p>This function is the most important part of the design. It runs outside the sandbox, so it is the right place for API keys, permission checks and logging. You will use it in the gotchas below.</p>
-<h3>Step 5. Run the code, the quick version</h3>
-<p>Here is the simplest possible sandbox, using Node&#39;s built-in <code>vm</code> module.</p>
-<pre><code class="hljs language-ts"><span class="hljs-keyword">import</span> vm <span class="hljs-keyword">from</span> <span class="hljs-string">&quot;node:vm&quot;</span>;
-
-<span class="hljs-keyword">const</span> <span class="hljs-title function_">show</span> = (<span class="hljs-params"><span class="hljs-attr">x</span>: <span class="hljs-built_in">unknown</span></span>) =&gt; (<span class="hljs-keyword">typeof</span> x === <span class="hljs-string">&quot;string&quot;</span> ? x : <span class="hljs-title class_">JSON</span>.<span class="hljs-title function_">stringify</span>(x));
-
-<span class="hljs-keyword">async</span> <span class="hljs-keyword">function</span> <span class="hljs-title function_">runCode</span>(<span class="hljs-params"><span class="hljs-attr">code</span>: <span class="hljs-built_in">string</span></span>): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">string</span>&gt; {
-  <span class="hljs-keyword">const</span> <span class="hljs-attr">logs</span>: <span class="hljs-built_in">string</span>[] = [];
-
-  <span class="hljs-comment">// Any property you read on this object becomes a function that calls the MCP server.</span>
-  <span class="hljs-keyword">const</span> codemode = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Proxy</span>({}, {
-    <span class="hljs-attr">get</span>: <span class="hljs-function">(<span class="hljs-params">_target, <span class="hljs-attr">name</span>: <span class="hljs-built_in">string</span></span>) =&gt;</span> <span class="hljs-function">(<span class="hljs-params"><span class="hljs-attr">input</span>: <span class="hljs-built_in">unknown</span></span>) =&gt;</span> <span class="hljs-title function_">callTool</span>(name, input),
-  });
-
-  <span class="hljs-keyword">const</span> context = vm.<span class="hljs-title function_">createContext</span>({
-    codemode,
-    <span class="hljs-attr">console</span>: { <span class="hljs-attr">log</span>: <span class="hljs-function">(<span class="hljs-params">...<span class="hljs-attr">args</span>: <span class="hljs-built_in">unknown</span>[]</span>) =&gt;</span> logs.<span class="hljs-title function_">push</span>(args.<span class="hljs-title function_">map</span>(show).<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot; &quot;</span>)) },
-  });
-
-  <span class="hljs-keyword">try</span> {
-    <span class="hljs-keyword">const</span> script = <span class="hljs-keyword">new</span> vm.<span class="hljs-title class_">Script</span>(<span class="hljs-string">`(async () =&gt; {\n<span class="hljs-subst">${code}</span>\n})()`</span>);
-    <span class="hljs-keyword">await</span> <span class="hljs-title class_">Promise</span>.<span class="hljs-title function_">race</span>([
-      script.<span class="hljs-title function_">runInContext</span>(context, { <span class="hljs-attr">timeout</span>: <span class="hljs-number">5_000</span> }), <span class="hljs-comment">// stops endless synchronous loops</span>
-      <span class="hljs-keyword">new</span> <span class="hljs-title class_">Promise</span>(<span class="hljs-function">(<span class="hljs-params">_, reject</span>) =&gt;</span> <span class="hljs-built_in">setTimeout</span>(<span class="hljs-function">() =&gt;</span> <span class="hljs-title function_">reject</span>(<span class="hljs-keyword">new</span> <span class="hljs-title class_">Error</span>(<span class="hljs-string">&quot;timed out&quot;</span>)), <span class="hljs-number">30_000</span>)),
-    ]);
-  } <span class="hljs-keyword">catch</span> (err) {
-    logs.<span class="hljs-title function_">push</span>(<span class="hljs-string">`Error: <span class="hljs-subst">${(err <span class="hljs-keyword">as</span> <span class="hljs-built_in">Error</span>).message}</span>`</span>); <span class="hljs-comment">// the model gets to see this and fix its code</span>
-  }
-
-  <span class="hljs-keyword">return</span> logs.<span class="hljs-title function_">join</span>(<span class="hljs-string">&quot;\n&quot;</span>);
-}</code></pre>
-<p>Then wire it into your normal agent loop.</p>
-<pre><code class="hljs language-ts"><span class="hljs-comment">// inside the loop you already have</span>
-<span class="hljs-keyword">if</span> (toolCall.<span class="hljs-property">name</span> === <span class="hljs-string">&quot;run_code&quot;</span>) {
-  <span class="hljs-keyword">const</span> output = <span class="hljs-keyword">await</span> <span class="hljs-title function_">runCode</span>(toolCall.<span class="hljs-property">input</span>.<span class="hljs-property">code</span>);
-  messages.<span class="hljs-title function_">push</span>(<span class="hljs-title function_">toolResult</span>(toolCall.<span class="hljs-property">id</span>, output));
-}</code></pre>
-<p>With this, the whole flow works. The model writes a script, the script calls <code>codemode.get_issue(...)</code>, the proxy calls <code>callTool</code>, and the model only sees the <code>console.log</code> output.</p>
-<p><strong>But do not ship this.</strong> Node&#39;s own docs say <code>vm</code> is not a security mechanism. The script can reach the real <code>process</code> object through the functions you handed it, and from there it can read files and use the network.</p>
+<h3>Step 5. Run the script</h3>
+<p><strong>Do not run model-generated code in <code>node:vm</code>.</strong> <a href="https://nodejs.org/api/vm.html">Node's documentation</a> warns that it does not provide security isolation. A timeout with <code>Promise.race()</code> only stops the host from waiting. The script and pending calls can keep running.</p>
+<pre><code class="hljs">when the model calls run_code:
+    start an isolated sandbox with time and memory limits
+    route allowed tool requests through callTool
+    run the script and capture limited console output
+    on timeout, stop the sandbox and cancel pending calls where possible
+    always close the sandbox
+    return the output or a short error to the model</code></pre>
+<p>Stopping the script cannot undo a Slack message that was already sent. Check whether a write succeeded before retrying.</p>
 <h3>Step 6. Make the sandbox real</h3>
-<p>The good news is that you only need to swap the engine. The bridge stays the same.</p>
+<p>The message flow can stay the same across engines. How you isolate the script, enforce limits and stop it depends on the engine.</p>
 <p>The idea is that the sandbox gets exactly one capability, a function that sends a message out and waits for an answer. Everything else is missing, including files, network and environment variables.</p>
 <pre><code class="hljs">script calls codemode.get_issue({ id: 1041 })
   -&gt; proxy inside the sandbox sends { id: 7, tool: "get_issue", args: { id: 1041 } }
   -&gt; host receives it and runs callTool("get_issue", { id: 1041 })
   -&gt; host sends back { id: 7, result: { ... } }
   -&gt; proxy resolves the promise, and the script continues</code></pre>
-<p>Here is the proxy that runs inside the sandbox. It looks the same for every engine, and only <code>send</code> changes.</p>
-<pre><code class="hljs language-js"><span class="hljs-keyword">let</span> nextId = <span class="hljs-number">0</span>;
-<span class="hljs-keyword">const</span> pending = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Map</span>();
-
-<span class="hljs-keyword">const</span> codemode = <span class="hljs-keyword">new</span> <span class="hljs-title class_">Proxy</span>({}, {
-  <span class="hljs-attr">get</span>: <span class="hljs-function">(<span class="hljs-params">_target, tool</span>) =&gt;</span> <span class="hljs-function">(<span class="hljs-params">args</span>) =&gt;</span>
-    <span class="hljs-keyword">new</span> <span class="hljs-title class_">Promise</span>(<span class="hljs-function">(<span class="hljs-params">resolve, reject</span>) =&gt;</span> {
-      <span class="hljs-keyword">const</span> id = nextId++;
-      pending.<span class="hljs-title function_">set</span>(id, { resolve, reject });
-      <span class="hljs-title function_">send</span>({ <span class="hljs-attr">type</span>: <span class="hljs-string">&quot;call&quot;</span>, id, tool, args }); <span class="hljs-comment">// the only door out of the sandbox</span>
-    }),
-});
-
-<span class="hljs-keyword">function</span> <span class="hljs-title function_">onMessage</span>(<span class="hljs-params">msg</span>) { <span class="hljs-comment">// the host calls this with each reply</span>
-  <span class="hljs-keyword">const</span> p = pending.<span class="hljs-title function_">get</span>(msg.<span class="hljs-property">id</span>);
-  pending.<span class="hljs-title function_">delete</span>(msg.<span class="hljs-property">id</span>);
-  msg.<span class="hljs-property">error</span> ? p.<span class="hljs-title function_">reject</span>(<span class="hljs-keyword">new</span> <span class="hljs-title class_">Error</span>(msg.<span class="hljs-property">error</span>)) : p.<span class="hljs-title function_">resolve</span>(msg.<span class="hljs-property">result</span>);
-}</code></pre>
-<p>The host loop is the mirror image. It listens for <code>call</code> messages, runs <code>callTool</code>, and sends the reply.</p>
+<p>Here is the proxy inside the sandbox in pseudocode.</p>
+<pre><code class="hljs">when the script calls codemode[tool](args):
+    assign a unique request ID
+    send the ID, tool name and arguments to the host
+    wait for the reply with that ID
+    if the reply contains an error: raise it
+    return the result</code></pre>
+<p>The host listens for requests, runs <code>callTool</code> and sends back the result or error with the same ID.</p>
 <p>These are your options for the engine.</p>
 <table>
 <thead>
@@ -471,10 +421,10 @@ Write plain JavaScript, not TypeScript.`</span>;</code></pre>
 <td>Managed for you. This is what Cloudflare&#39;s version uses</td>
 </tr>
 </tbody></table>
-<p>If you are not sure which to pick, start with QuickJS or a no-permission Deno subprocess. They are the easiest strong options to run on your own machine.</p>
+<p>Isolation depends on configuration. Check which files, network connections and tools the script can access, and how the host enforces resource limits.</p>
 <h3>Gotchas you will hit</h3>
 <p><strong>Scripts can log too much.</strong> If the model writes <code>console.log(issues)</code> on a 10,000 row result, you have rebuilt the original problem. Cut the output at a limit, like 10,000 characters, and add a note like &quot;output truncated, filter in code next time&quot;.</p>
-<p><strong>Errors should go back to the model.</strong> If the script crashes with <code>TypeError: Cannot read properties of undefined (reading &#39;title&#39;)</code>, return that text. The model can read it, fix the script and try again. That is what the <code>catch</code> block in step 5 does.</p>
+<p><strong>Errors should go back to the model.</strong> If the script crashes, return a short error with sensitive data removed. The model can use it to fix the script.</p>
 <p><strong>A script can call a tool 100 times.</strong> Direct tool calls were slow, which accidentally limited the damage. A loop in a script is not slow. Put permission checks inside <code>callTool</code>. For example, only allow <code>slack_post</code> once per run, or ask the user before any tool that writes.</p>
 <p><strong>A script can fail halfway.</strong> If it posts to Slack and then crashes, the post is already out. Tell the model to do reads first and writes last.</p>
 <p><strong>Tool names are not always valid JavaScript names.</strong> A tool called <code>get-issue</code> cannot be called as <code>codemode.get-issue()</code>. Rename it to <code>get_issue</code> when you build the API, and keep a map back to the real name for <code>callTool</code>.</p>
@@ -482,7 +432,7 @@ Write plain JavaScript, not TypeScript.`</span>;</code></pre>
 <h2>5. Claude Code&#39;s Code Mode</h2>
 <p>Claude Code now has its own experimental version of this idea. It is off by default. You turn it on with an environment variable.</p>
 <pre><code class="hljs">CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude</code></pre>
-<p>Normally, Claude Code runs one tool at a time. It runs a search, reads the result, then edits a file. With Code Mode on, Claude writes a JavaScript program that does several of those steps at once. Here is the example from its docs.</p>
+<p>Claude Code can already request independent tools in parallel. When one call depends on another, Claude normally reads the first result to decide what to do next. With Code Mode on, Claude can write a JavaScript program that handles those steps in one go. Here is the example from its docs.</p>
 <pre><code class="hljs language-javascript"><span class="hljs-keyword">const</span> files = <span class="hljs-keyword">await</span> $<span class="hljs-string">`rg -l &quot;function retryPolicy&quot; src`</span>.<span class="hljs-title function_">text</span>();
 <span class="hljs-keyword">const</span> target = files.<span class="hljs-title function_">trim</span>().<span class="hljs-title function_">split</span>(<span class="hljs-string">&quot;\n&quot;</span>)[<span class="hljs-number">0</span>];
 <span class="hljs-keyword">await</span> <span class="hljs-title function_">edit</span>(target, <span class="hljs-string">&quot;maxAttempts: 3&quot;</span>, <span class="hljs-string">&quot;maxAttempts: 5&quot;</span>);
