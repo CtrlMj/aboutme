@@ -3,9 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="robots" content="noindex">
-<title>Code Mode (draft) · Majid Alikhani</title>
-<meta name="description" content="A draft explaining tool calls, MCP, and code mode, and how to build your own.">
+<title>Code Mode · Majid Alikhani</title>
+<meta name="description" content="How tool calls and MCP work, how Code Mode saves tokens, and how to build your own version.">
 <meta name="theme-color" content="#0a0d12">
 <link rel="stylesheet" href="../styles.css">
 </head>
@@ -24,9 +23,8 @@
 <main>
   <section class="post">
     <div class="container">
-      <span class="post-draft">Draft</span>
       <article class="post-body">
-<h1>Code Mode (working title)</h1>
+<h1>Code Mode</h1>
 <h2>1. What is a tool call?</h2>
 <p>A language model can only produce text. It can&#39;t check the weather, read your calendar or query a database. It only knows what was in its training data and what you put in the prompt.</p>
 <p>Tool calling fixes this. You give the model a list of tools it can use, and the model can ask to use one.</p>
@@ -320,7 +318,7 @@ MCP servers         GitHub, Slack and so on. Run their own tools only.</code></p
   <span class="hljs-comment">/** Post a message to a channel */</span>
   <span class="hljs-title function_">slack_post</span>(<span class="hljs-attr">input</span>: { <span class="hljs-attr">channel</span>: <span class="hljs-built_in">string</span>; <span class="hljs-attr">text</span>: <span class="hljs-built_in">string</span> }): <span class="hljs-title class_">Promise</span>&lt;<span class="hljs-built_in">unknown</span>&gt;;
 };</code></pre>
-<p>The return type is <code>unknown</code> because these example tools omit output schemas. If a server publishes an output schema, run it through the same function. For production, a library like <code>json-schema-to-typescript</code> handles the many cases this one skips.</p>
+<p>The return type is <code>unknown</code> because these example tools omit output schemas. The model still needs documentation or examples showing which fields contain issue IDs, creation dates and titles. If a server publishes an output schema, run it through the same function. For production, a library like <code>json-schema-to-typescript</code> handles the many cases this one skips.</p>
 <h3>Step 3. Give the model one tool</h3>
 <pre><code class="hljs language-ts"><span class="hljs-keyword">const</span> runCodeTool = {
   <span class="hljs-attr">name</span>: <span class="hljs-string">&quot;run_code&quot;</span>,
@@ -381,43 +379,31 @@ Write plain JavaScript, not TypeScript.`</span>;</code></pre>
 <thead>
 <tr>
 <th>Engine</th>
-<th>How isolated</th>
 <th>Notes</th>
 </tr>
 </thead>
 <tbody><tr>
 <td><code>node:vm</code></td>
-<td>Not at all</td>
 <td>Learning only</td>
 </tr>
 <tr>
 <td>Worker thread</td>
-<td>Weak</td>
 <td>Separate thread, but it has the same permissions as your app</td>
 </tr>
 <tr>
 <td><code>isolated-vm</code></td>
-<td>Good</td>
 <td>A separate V8 isolate with no Node APIs by default. It is a native add-on</td>
 </tr>
 <tr>
 <td>QuickJS compiled to WebAssembly</td>
-<td>Strong</td>
 <td>Tiny and has no Node APIs at all. Slower than V8</td>
 </tr>
 <tr>
-<td>Deno subprocess with no permission flags</td>
-<td>Strong</td>
-<td>Separate process. No file, network or environment access unless you grant it. Needs Deno installed</td>
-</tr>
-<tr>
 <td>Container or microVM</td>
-<td>Strongest</td>
 <td>More startup time and more infrastructure</td>
 </tr>
 <tr>
 <td>Cloudflare Worker isolate</td>
-<td>Strong</td>
 <td>Managed for you. This is what Cloudflare&#39;s version uses</td>
 </tr>
 </tbody></table>

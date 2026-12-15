@@ -1,4 +1,4 @@
-# Code Mode (working title)
+# Code Mode
 
 ## 1. What is a tool call?
 
@@ -359,7 +359,7 @@ declare const codemode: {
 };
 ```
 
-The return type is `unknown` because these example tools omit output schemas. If a server publishes an output schema, run it through the same function. For production, a library like `json-schema-to-typescript` handles the many cases this one skips.
+The return type is `unknown` because these example tools omit output schemas. The model still needs documentation or examples showing which fields contain issue IDs, creation dates and titles. If a server publishes an output schema, run it through the same function. For production, a library like `json-schema-to-typescript` handles the many cases this one skips.
 
 ### Step 3. Give the model one tool
 
@@ -446,15 +446,14 @@ The host listens for requests, runs `callTool` and sends back the result or erro
 
 These are your options for the engine.
 
-| Engine | How isolated | Notes |
-|---|---|---|
-| `node:vm` | Not at all | Learning only |
-| Worker thread | Weak | Separate thread, but it has the same permissions as your app |
-| `isolated-vm` | Good | A separate V8 isolate with no Node APIs by default. It is a native add-on |
-| QuickJS compiled to WebAssembly | Strong | Tiny and has no Node APIs at all. Slower than V8 |
-| Deno subprocess with no permission flags | Strong | Separate process. No file, network or environment access unless you grant it. Needs Deno installed |
-| Container or microVM | Strongest | More startup time and more infrastructure |
-| Cloudflare Worker isolate | Strong | Managed for you. This is what Cloudflare's version uses |
+| Engine | Notes |
+|---|---|
+| `node:vm` | Learning only |
+| Worker thread | Separate thread, but it has the same permissions as your app |
+| `isolated-vm` | A separate V8 isolate with no Node APIs by default. It is a native add-on |
+| QuickJS compiled to WebAssembly | Tiny and has no Node APIs at all. Slower than V8 |
+| Container or microVM | More startup time and more infrastructure |
+| Cloudflare Worker isolate | Managed for you. This is what Cloudflare's version uses |
 
 Isolation depends on configuration. Check which files, network connections and tools the script can access, and how the host enforces resource limits.
 
